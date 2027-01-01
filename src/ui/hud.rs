@@ -21,22 +21,25 @@ pub fn render_top_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         .filter(|b| b.is_hot(app.cpu_alert))
         .count();
 
-    let bar_len = 10usize;
+    let compact = area.width < 105;
+    let bar_len = if compact { 6usize } else { 10usize };
     let filled = ((total_cpu / 100.0) * bar_len as f32).round() as usize;
     let filled = filled.min(bar_len);
     let cpu_bar = format!("{}{}", "|".repeat(filled), ".".repeat(bar_len - filled));
 
-    let mut spans = vec![
-        Span::styled(
-            " ORBIT ",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
+    let mut spans = vec![Span::styled(
+        " ORBIT ",
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if !compact {
+        spans.push(Span::styled(
             format!("[{}] ", theme.name),
             Style::default().fg(theme.muted),
-        ),
+        ));
+    }
+    spans.extend([
         Span::styled("| ", Style::default().fg(theme.border)),
         Span::styled("CPU [", Style::default().fg(theme.hud_fg)),
         Span::styled(
@@ -44,7 +47,7 @@ pub fn render_top_bar(frame: &mut Frame, area: Rect, app: &AppState) {
             Style::default().fg(theme.body_color(total_cpu, app.cpu_alert)),
         ),
         Span::styled(
-            format!("] {:>4.0}% ", total_cpu),
+            format!("] {:>3.0}% ", total_cpu),
             Style::default().fg(theme.hud_fg),
         ),
         Span::styled("| ", Style::default().fg(theme.border)),
@@ -54,11 +57,15 @@ pub fn render_top_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         ),
         Span::styled("| ", Style::default().fg(theme.border)),
         Span::styled(
-            format!("{body_count} bodies "),
+            if compact {
+                format!("{body_count}p ")
+            } else {
+                format!("{body_count} bodies ")
+            },
             Style::default().fg(theme.hud_fg),
         ),
         Span::styled("| ", Style::default().fg(theme.border)),
-    ];
+    ]);
 
     if hot_count > 0 {
         spans.push(Span::styled(
@@ -71,18 +78,20 @@ pub fn render_top_bar(frame: &mut Frame, area: Rect, app: &AppState) {
         spans.push(Span::styled("0 HOT ", Style::default().fg(theme.muted)));
     }
 
-    spans.push(Span::styled(
-        format!("| sort:{}", app.sort.label()),
-        Style::default().fg(theme.accent),
-    ));
-    if app.group_children {
+    if !compact {
         spans.push(Span::styled(
-            " [grouped]",
-            Style::default().fg(theme.cpu_warm),
+            format!("| sort:{}", app.sort.label()),
+            Style::default().fg(theme.accent),
         ));
-    }
-    if app.demo {
-        spans.push(Span::styled(" [DEMO]", Style::default().fg(theme.mem_aura)));
+        if app.group_children {
+            spans.push(Span::styled(
+                " [grouped]",
+                Style::default().fg(theme.cpu_warm),
+            ));
+        }
+        if app.demo {
+            spans.push(Span::styled(" [DEMO]", Style::default().fg(theme.mem_aura)));
+        }
     }
 
     let line = Line::from(spans);

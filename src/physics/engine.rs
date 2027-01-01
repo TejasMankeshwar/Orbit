@@ -7,11 +7,12 @@ use crate::cli::SortMode;
 use crate::physics::body::{initial_angle_for_pid, target_ring_radius, PhysicsBody};
 use crate::telemetry::SystemSnapshot;
 
-const SPRING_K: f64 = 3.8;
-const DAMPING: f64 = 0.88;
+const SPRING_K: f64 = 2.6;
+const DAMPING: f64 = 0.86;
 const MAX_SPEED: f64 = 90.0;
-const REPULSION_K: f64 = 12.0;
-const REPULSION_PADDING: f64 = 1.6;
+const REPULSION_K: f64 = 28.0;
+const REPULSION_PADDING: f64 = 4.2;
+const CORE_EXCLUSION_R: f64 = 16.0;
 const LERP_DURATION_SECS: f64 = 0.30;
 
 #[derive(Debug, Default)]
@@ -267,7 +268,7 @@ impl PhysicsEngine {
             let (tx, ty) = if group_children {
                 if let (Some(ppid), Some(&(idx, count))) = (body.ppid, sibling_index.get(pid)) {
                     if let Some(&(px, py, pr)) = parent_info.get(&ppid) {
-                        let moon_r = pr + 5.0 + body.radius;
+                        let moon_r = pr + 7.5 + body.radius;
                         let angle = body.theta * 0.45 + (idx as f64 / count as f64) * TAU;
                         (px + moon_r * angle.cos(), py + moon_r * angle.sin())
                     } else {
@@ -290,8 +291,23 @@ impl PhysicsEngine {
             };
 
             let (rx, ry) = repulsion.get(pid).copied().unwrap_or((0.0, 0.0));
-            let fx = SPRING_K * (tx - body.x) + rx;
-            let fy = SPRING_K * (ty - body.y) + ry;
+            // Keep planets clear of the central gravity core.
+            let core_dist = (body.x * body.x + body.y * body.y).sqrt();
+            let core_min = CORE_EXCLUSION_R + body.radius;
+            let (cx, cy) = if core_dist < core_min {
+                let inv = if core_dist > 1e-4 {
+                    1.0 / core_dist
+                } else {
+                    1.0
+                };
+                let push = (core_min - core_dist) * 32.0;
+                (body.x * inv * push, body.y * inv * push)
+            } else {
+                (0.0, 0.0)
+            };
+
+            let fx = SPRING_K * (tx - body.x) + rx + cx;
+            let fy = SPRING_K * (ty - body.y) + ry + cy;
 
             body.vx = (body.vx + fx * dt) * DAMPING;
             body.vy = (body.vy + fy * dt) * DAMPING;

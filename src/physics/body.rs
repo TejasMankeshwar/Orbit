@@ -100,9 +100,9 @@ impl PhysicsBody {
     }
 }
 
-/// Planet radius scaled logarithmically from RSS in MB.
+/// Planet radius scaled logarithmically from RSS in MB so bodies stay crisp and distinct.
 pub fn compute_radius(rss_mb: f64) -> f64 {
-    (1.2 + 1.35 * (1.0 + rss_mb.max(0.0) / 16.0).log2()).clamp(1.5, 11.0)
+    (1.2 + 1.05 * (1.0 + rss_mb.max(0.0) / 24.0).log2()).clamp(1.4, 8.2)
 }
 
 /// Angular velocity in radians/sec scaled by sqrt(CPU%).
@@ -114,14 +114,14 @@ pub fn compute_omega(cpu_pct: f64) -> f64 {
 pub fn target_ring_radius(normalized_rank: f64) -> f64 {
     let t = normalized_rank.clamp(0.0, 1.0);
     if t < 0.25 {
-        // Inner ring: 18..42
-        18.0 + (t / 0.25) * 24.0
+        // Inner ring: 28..48 (clear halo around the central core)
+        28.0 + (t / 0.25) * 20.0
     } else if t < 0.65 {
-        // Mid ring: 42..70
-        42.0 + ((t - 0.25) / 0.40) * 28.0
+        // Mid ring: 48..74
+        48.0 + ((t - 0.25) / 0.40) * 26.0
     } else {
-        // Outer belt: 70..92
-        70.0 + ((t - 0.65) / 0.35) * 22.0
+        // Outer belt: 74..94
+        74.0 + ((t - 0.65) / 0.35) * 20.0
     }
 }
 

@@ -36,9 +36,9 @@ fn radius_scales_and_clamps_properly() {
     let mid = compute_radius(512.0);
     let huge = compute_radius(64_000.0);
 
-    assert!(tiny >= 1.5);
+    assert!(tiny >= 1.4);
     assert!(mid > tiny);
-    assert!(huge <= 11.0);
+    assert!(huge <= 8.2);
 }
 
 #[test]
@@ -56,10 +56,10 @@ fn ring_radius_is_monotonic() {
     let r2 = target_ring_radius(0.65);
     let r3 = target_ring_radius(1.0);
 
-    assert!((r0 - 18.0).abs() < 1e-6);
-    assert!((r1 - 42.0).abs() < 1e-6);
-    assert!((r2 - 70.0).abs() < 1e-6);
-    assert!((r3 - 92.0).abs() < 1e-6);
+    assert!((r0 - 28.0).abs() < 1e-6);
+    assert!((r1 - 48.0).abs() < 1e-6);
+    assert!((r2 - 74.0).abs() < 1e-6);
+    assert!((r3 - 94.0).abs() < 1e-6);
 }
 
 #[test]

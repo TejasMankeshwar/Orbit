@@ -1,11 +1,14 @@
+use std::f64::consts::TAU;
+
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::Span;
-use ratatui::widgets::canvas::{Canvas, Circle, Line, Points};
+use ratatui::widgets::canvas::{Canvas, Context, Line, Points};
 use ratatui::widgets::{Block, Borders};
 use ratatui::Frame;
 
+use crate::physics::body::PhysicsBody;
 use crate::physics::engine::PhysicsEngine;
 use crate::physics::particles::ParticleSystem;
 use crate::ui::theme::Theme;
@@ -47,7 +50,7 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
 
     // Aspect-ratio correction: terminal cells are roughly 2:1 (height:width).
     let zoom = params.zoom.clamp(0.4, 3.0);
-    let y_half = 100.0 / zoom;
+    let y_half = 108.0 / zoom;
     let x_half = y_half * (inner_w / inner_h) * 0.5;
 
     let (cam_x, cam_y) = if params.camera_follow {
@@ -85,6 +88,7 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
     let pulse = params.engine.pulse_phase.sin();
     let units_per_col = (x_bounds[1] - x_bounds[0]) / inner_w;
     let units_per_row = (y_bounds[1] - y_bounds[0]) / inner_h;
+    let max_label_chars = if area.width < 60 { 11 } else { 15 };
 
     let canvas = Canvas::default()
         .block(block)
@@ -92,27 +96,19 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
         .x_bounds(x_bounds)
         .y_bounds(y_bounds)
         .paint(|ctx| {
-            // 1. Concentric orbital guide rings (radii 28, 56, 84) + central gravity core.
-            for &r in &[28.0, 56.0, 84.0] {
-                ctx.draw(&Circle {
-                    x: 0.0,
-                    y: 0.0,
-                    radius: r,
-                    color: params.theme.ring_color,
-                });
+            // 1. Subtle sparse orbital guide rings (radii 30, 58, 86) so they never fight planets.
+            for &r in &[30.0, 58.0, 86.0] {
+                draw_dotted_ring(ctx, 0.0, 0.0, r, 4.6, params.theme.ring_color);
             }
-            ctx.draw(&Circle {
-                x: 0.0,
-                y: 0.0,
-                radius: 1.6,
-                color: params.theme.core_color,
-            });
+
+            // Central gravity core marker.
+            draw_smooth_circle(ctx, 0.0, 0.0, 2.0, params.theme.core_color);
             ctx.draw(&Points {
-                coords: &[(0.0, 0.0), (0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)],
+                coords: &[(0.0, 0.0), (0.8, 0.0), (-0.8, 0.0), (0.0, 0.8), (0.0, -0.8)],
                 color: params.theme.core_color,
             });
 
-            // 2. Parent-child dotted tethers (when clustering is active).
+            // 2. Sparse dotted parent-child tethers (when clustering is active).
             if params.group_children {
                 for &pid in &visible_pids {
                     let Some(body) = params.engine.bodies.get(&pid) else {
@@ -122,13 +118,14 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
                         if ppid != pid {
                             if let Some(parent) = params.engine.bodies.get(&ppid) {
                                 if !parent.hidden_by_collapse && !parent.collapsed {
-                                    ctx.draw(&Line {
-                                        x1: parent.x,
-                                        y1: parent.y,
-                                        x2: body.x,
-                                        y2: body.y,
-                                        color: params.theme.tether_color,
-                                    });
+                                    draw_dotted_tether(
+                                        ctx,
+                                        parent.x,
+                                        parent.y,
+                                        body.x,
+                                        body.y,
+                                        params.theme.tether_color,
+                                    );
                                 }
                             }
                         }
@@ -136,81 +133,23 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
                 }
             }
 
-            // 3. Draw CPU wakes, planet bodies, and runaway/RAM auras.
+            // 3. Draw non-selected planets first so selected body & reticle win cell color priority.
             for &pid in &visible_pids {
-                let Some(body) = params.engine.bodies.get(&pid) else {
+                if Some(pid) == params.selected_pid {
                     continue;
-                };
-                let color = params.theme.body_color(body.smoothed_cpu, params.cpu_alert);
-                let is_hot = body.is_hot(params.cpu_alert);
-                let is_heavy = body.is_heavy(params.mem_alert);
-
-                // Motion wake for active processes (CPU >= 15%).
-                if body.smoothed_cpu >= 15.0 && body.wake.len() >= 2 {
-                    let coords: Vec<(f64, f64)> = body.wake.iter().copied().collect();
-                    ctx.draw(&Points {
-                        coords: &coords,
-                        color,
-                    });
                 }
-
-                // Pulsing outer halo for runaway CPU processes.
-                if is_hot {
-                    let halo_r = body.radius + 2.4 + pulse * 1.1;
-                    ctx.draw(&Circle {
-                        x: body.x,
-                        y: body.y,
-                        radius: halo_r.max(body.radius + 1.0),
-                        color: params.theme.cpu_alert,
-                    });
-                } else if is_heavy {
-                    // Double-ring aura for heavy RAM bodies.
-                    ctx.draw(&Circle {
-                        x: body.x,
-                        y: body.y,
-                        radius: body.radius + 1.8,
-                        color: params.theme.mem_aura,
-                    });
+                if let Some(body) = params.engine.bodies.get(&pid) {
+                    draw_body(ctx, body, params, pulse);
                 }
-
-                // Outer disc outline.
-                ctx.draw(&Circle {
-                    x: body.x,
-                    y: body.y,
-                    radius: body.radius,
-                    color,
-                });
-
-                // Inner ring for larger planets so RAM mass reads clearly at a glance.
-                if body.radius >= 4.2 {
-                    ctx.draw(&Circle {
-                        x: body.x,
-                        y: body.y,
-                        radius: body.radius * 0.52,
-                        color,
-                    });
-                }
-                ctx.draw(&Points {
-                    coords: &[(body.x, body.y)],
-                    color,
-                });
             }
 
-            // 4. Supernova particles.
-            for p in &params.particles.particles {
-                let color = params.theme.particle_color(p.life);
-                ctx.print(
-                    p.x,
-                    p.y,
-                    Span::styled(p.glyph.to_string(), Style::default().fg(color)),
-                );
-            }
-
-            // 5. Animated corner reticle [ + ] around selected body.
+            // 4. Draw selected planet + crisp animated corner reticle on top.
             if let Some(sel_pid) = params.selected_pid {
                 if let Some(body) = params.engine.bodies.get(&sel_pid) {
-                    let pad = body.radius + 2.6 + (pulse * 0.4).max(0.0);
-                    let corner = (pad * 0.42).max(1.8);
+                    draw_body(ctx, body, params, pulse);
+
+                    let pad = body.radius + 3.2 + (pulse * 0.4).max(0.0);
+                    let corner = (pad * 0.40).max(2.0);
                     let c = params.theme.reticle;
                     let (bx, by) = (body.x, body.y);
 
@@ -277,10 +216,27 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
                 }
             }
 
+            // 5. Supernova particles.
+            for p in &params.particles.particles {
+                let color = params.theme.particle_color(p.life);
+                ctx.print(
+                    p.x,
+                    p.y,
+                    Span::styled(p.glyph.to_string(), Style::default().fg(color)),
+                );
+            }
+
             // 6. Smart non-overlapping labels (selected, alert bodies, top 5 ranked, collapsed parents).
             let mut placed: Vec<LabelRect> = Vec::new();
-            let mut label_candidates: Vec<u32> = Vec::new();
+            // Reserve a small zone around the central core so labels don't cover it.
+            placed.push(LabelRect {
+                x1: -6.0,
+                y1: -5.0,
+                x2: 6.0,
+                y2: 5.0,
+            });
 
+            let mut label_candidates: Vec<u32> = Vec::new();
             if let Some(sel) = params.selected_pid {
                 if params.engine.bodies.contains_key(&sel) {
                     label_candidates.push(sel);
@@ -310,45 +266,55 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
                 let text = if params.group_children && body.collapsed && body.child_count > 0 {
                     format!(
                         "{} (+{})",
-                        short_name(&body.snapshot.name),
+                        clean_name(&body.snapshot.name, max_label_chars),
                         body.child_count
                     )
                 } else if is_hot {
                     format!(
                         "[!] {} ({:.0}%)",
-                        short_name(&body.snapshot.name),
+                        clean_name(&body.snapshot.name, max_label_chars),
                         body.smoothed_cpu
                     )
                 } else {
-                    short_name(&body.snapshot.name)
+                    clean_name(&body.snapshot.name, max_label_chars)
                 };
 
-                let lx = body.x + body.radius + 1.5;
-                let ly = body.y + body.radius * 0.5;
                 let lw = text.chars().count() as f64 * units_per_col;
-                let lh = units_per_row * 1.1;
+                let lh = units_per_row * 1.3;
 
-                let rect = LabelRect {
-                    x1: lx,
-                    y1: ly - lh * 0.5,
-                    x2: lx + lw,
-                    y2: ly + lh * 0.5,
+                // Try placing label to the right first, then above, then left, then below.
+                let offsets = [
+                    (body.x + body.radius + 2.2, body.y),
+                    (body.x - lw * 0.5, body.y + body.radius + 2.6),
+                    (body.x - body.radius - 2.2 - lw, body.y),
+                    (body.x - lw * 0.5, body.y - body.radius - 3.0),
+                ];
+
+                let mut chosen: Option<(f64, f64, LabelRect)> = None;
+                for (ox, oy) in offsets {
+                    let rect = LabelRect {
+                        x1: ox - units_per_col * 0.5,
+                        y1: oy - lh * 0.5,
+                        x2: ox + lw + units_per_col * 0.5,
+                        y2: oy + lh * 0.5,
+                    };
+                    let in_bounds = ox >= x_bounds[0] + units_per_col
+                        && ox + lw <= x_bounds[1] - units_per_col
+                        && oy >= y_bounds[0] + lh
+                        && oy <= y_bounds[1] - lh;
+                    if !in_bounds {
+                        continue;
+                    }
+                    let collides = !is_sel && placed.iter().any(|p| p.overlaps(&rect));
+                    if !collides {
+                        chosen = Some((ox, oy, rect));
+                        break;
+                    }
+                }
+
+                let Some((lx, ly, rect)) = chosen else {
+                    continue;
                 };
-
-                // Always show selected label; avoid overlap for others.
-                let collides = !is_sel && placed.iter().any(|p| p.overlaps(&rect));
-                if collides {
-                    continue;
-                }
-
-                // Clip offscreen labels cleanly.
-                if lx > x_bounds[1] - lw * 0.3
-                    || lx < x_bounds[0]
-                    || ly > y_bounds[1]
-                    || ly < y_bounds[0]
-                {
-                    continue;
-                }
 
                 let style = if is_hot {
                     Style::default()
@@ -370,12 +336,140 @@ pub fn render_gravity_canvas(frame: &mut Frame, area: Rect, params: &CanvasParam
     frame.render_widget(canvas, area);
 }
 
-fn short_name(name: &str) -> String {
-    const MAX: usize = 16;
-    if name.chars().count() <= MAX {
-        name.to_string()
+fn draw_body(ctx: &mut Context<'_>, body: &PhysicsBody, params: &CanvasParams<'_>, pulse: f64) {
+    let color = params.theme.body_color(body.smoothed_cpu, params.cpu_alert);
+    let is_hot = body.is_hot(params.cpu_alert);
+    let is_heavy = body.is_heavy(params.mem_alert);
+
+    // Motion wake for active processes (CPU >= 15%).
+    if body.smoothed_cpu >= 15.0 && body.wake.len() >= 2 {
+        let coords: Vec<(f64, f64)> = body.wake.iter().copied().collect();
+        ctx.draw(&Points {
+            coords: &coords,
+            color,
+        });
+    }
+
+    // Pulsing outer halo for runaway CPU processes.
+    if is_hot {
+        let halo_r = body.radius + 2.6 + pulse * 1.1;
+        draw_dotted_ring(
+            ctx,
+            body.x,
+            body.y,
+            halo_r.max(body.radius + 1.2),
+            1.6,
+            params.theme.cpu_alert,
+        );
+    } else if is_heavy {
+        // Distinct double-ring aura for heavy RAM bodies.
+        draw_dotted_ring(
+            ctx,
+            body.x,
+            body.y,
+            body.radius + 2.2,
+            1.8,
+            params.theme.mem_aura,
+        );
+    }
+
+    // Smooth high-density outer circle for crisp round planets at any radius.
+    draw_smooth_circle(ctx, body.x, body.y, body.radius, color);
+
+    // Solid center pip so even tiny planets read clearly as round dots.
+    if body.radius >= 3.2 {
+        draw_filled_disc(ctx, body.x, body.y, (body.radius * 0.42).min(2.2), color);
     } else {
-        let mut s: String = name.chars().take(MAX - 1).collect();
+        ctx.draw(&Points {
+            coords: &[(body.x, body.y)],
+            color,
+        });
+    }
+}
+
+fn draw_smooth_circle(ctx: &mut Context<'_>, cx: f64, cy: f64, radius: f64, color: Color) {
+    let circumference = TAU * radius;
+    let steps = ((circumference * 1.4).ceil() as usize).clamp(16, 120);
+    let mut coords = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let angle = (i as f64 / steps as f64) * TAU;
+        coords.push((cx + radius * angle.cos(), cy + radius * angle.sin()));
+    }
+    ctx.draw(&Points {
+        coords: &coords,
+        color,
+    });
+}
+
+fn draw_filled_disc(ctx: &mut Context<'_>, cx: f64, cy: f64, radius: f64, color: Color) {
+    let mut coords = Vec::new();
+    coords.push((cx, cy));
+    let rings = (radius.ceil() as usize).clamp(1, 3);
+    for r_idx in 1..=rings {
+        let r = radius * (r_idx as f64 / rings as f64);
+        let steps = ((TAU * r * 1.6).ceil() as usize).clamp(8, 24);
+        for i in 0..steps {
+            let angle = (i as f64 / steps as f64) * TAU;
+            coords.push((cx + r * angle.cos(), cy + r * angle.sin()));
+        }
+    }
+    ctx.draw(&Points {
+        coords: &coords,
+        color,
+    });
+}
+
+fn draw_dotted_ring(
+    ctx: &mut Context<'_>,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    dot_spacing: f64,
+    color: Color,
+) {
+    let circumference = TAU * radius;
+    let steps = ((circumference / dot_spacing).round() as usize).clamp(12, 160);
+    let mut coords = Vec::with_capacity(steps);
+    for i in 0..steps {
+        let angle = (i as f64 / steps as f64) * TAU;
+        coords.push((cx + radius * angle.cos(), cy + radius * angle.sin()));
+    }
+    ctx.draw(&Points {
+        coords: &coords,
+        color,
+    });
+}
+
+fn draw_dotted_tether(ctx: &mut Context<'_>, x1: f64, y1: f64, x2: f64, y2: f64, color: Color) {
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < 4.0 {
+        return;
+    }
+    let steps = ((dist / 3.4).round() as usize).clamp(2, 24);
+    let mut coords = Vec::with_capacity(steps);
+    for i in 1..steps {
+        let t = i as f64 / steps as f64;
+        coords.push((x1 + dx * t, y1 + dy * t));
+    }
+    ctx.draw(&Points {
+        coords: &coords,
+        color,
+    });
+}
+
+fn clean_name(name: &str, max_chars: usize) -> String {
+    let trimmed = name
+        .replace(" Helper (Renderer)", "")
+        .replace(" Helper (GPU)", "")
+        .replace(" Helper (Plugin)", "")
+        .replace(" Helper", "");
+    let base = trimmed.split(" (").next().unwrap_or(&trimmed);
+    if base.chars().count() <= max_chars {
+        base.to_string()
+    } else {
+        let mut s: String = base.chars().take(max_chars.saturating_sub(1)).collect();
         s.push('…');
         s
     }
