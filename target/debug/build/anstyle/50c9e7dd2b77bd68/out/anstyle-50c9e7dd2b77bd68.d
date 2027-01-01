@@ -1,0 +1,10 @@
+/Users/tejasmankeshwar/Developer/Projects/Orbit/target/debug/build/anstyle/50c9e7dd2b77bd68/out/anstyle-50c9e7dd2b77bd68.d: /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/lib.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/macros.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/color.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/effect.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/reset.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/style.rs
+
+/Users/tejasmankeshwar/Developer/Projects/Orbit/target/debug/build/anstyle/50c9e7dd2b77bd68/out/libanstyle-50c9e7dd2b77bd68.rmeta: /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/lib.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/macros.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/color.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/effect.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/reset.rs /Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/style.rs
+
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/lib.rs:
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/macros.rs:
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/color.rs:
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/effect.rs:
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/reset.rs:
+/Users/tejasmankeshwar/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-1.0.15/src/style.rs:

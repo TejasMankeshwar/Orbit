@@ -1,0 +1,505 @@
+================================================================================
+PROJECT SPECIFICATION: ORBIT (orbit-top)
+Visual Runaway-Process Hunter & 2D Gravity Field Terminal Monitor
+================================================================================
+
+1. PROJECT OVERVIEW
+
+--------------------------------------------------------------------------------
+Name:           orbit (CLI binary: `orbit`, package/crate name: `orbit-top`)
+Tagline:        Visual runaway-process hunting in a 60 FPS Braille gravity field.
+Primary Goal:   Replace scanning 80+ rows of `htop` with an intuitive 2D physics
+                simulation inside the terminal. Heavy RAM consumers appear as
+                large planets, high-CPU processes glow red and whip rapidly
+                around the gravity core with motion wakes, parent/child process
+                trees cluster as planetary systems, and users can lock onto any
+                body, inspect its open ports/files, and terminate it with an
+                ASCII supernova animation.
+Target Users:   Developers, ML engineers, and power users on macOS (Apple
+                Silicon primary) and Linux who want a fast, low-overhead,
+                beautiful, and genuinely useful process monitor.
+Non-Goals:      Not a kernel profiler, flamegraph tool, or historical APM suite.
+                Prioritize instant startup (<10 ms), <3% self-CPU overhead,
+                glanceability, and rock-solid terminal safety.
+
+1. RECOMMENDED TECH STACK (SHIPPING-READY)
+
+--------------------------------------------------------------------------------
+Language:       Rust (Edition 2021, MSRV 1.75+)
+Why Rust:       Single static binary (~3-5 MB), instant startup when the laptop
+                is lagging, smooth 60 FPS physics with minimal CPU footprint,
+                built-in Braille canvas support in Ratatui, and effortless
+                distribution via Homebrew, Cargo, and GitHub Releases.
+
+Core Crates:
+
+- ratatui (>= 0.28)       : TUI layout, widgets, and Canvas with Marker::Braille
+- crossterm (>= 0.28)     : Terminal raw mode, alternate screen, keyboard/mouse
+- sysinfo (>= 0.31)       : Cross-platform process CPU, RAM, PPID, cmd, I/O
+- clap (>= 4.5, derive)   : CLI argument parsing, help text, shell completions
+- libc (>= 0.2)           : POSIX signal delivery (SIGTERM, SIGKILL, SIGSTOP)
+- regex (>= 1.10)         : Process name/command filtering
+- serde + toml            : Optional user config (~/.config/orbit/config.toml)
+- anyhow                  : Clean error handling
+
+Concurrency Model (3-Thread Architecture):
+
+  1. Main Thread (60 FPS):  Handles keyboard/resize events, steps the 2D physics
+                            engine and particle system, and renders Ratatui UI.
+                            MUST NEVER perform blocking OS or disk calls.
+  2. Telemetry Thread:      Polls `sysinfo::System` every `--interval` ms
+                            (default 500 ms) and pushes a `SystemSnapshot` over
+                            a bounded channel to the Main Thread.
+  3. Inspector Worker:      On-demand background thread triggered only when the
+                            user opens the Inspector Drawer (`i`) or switches
+                            selected PID while Inspector is open. Runs async
+                            port/file discovery with a 500 ms timeout and sends
+                            `InspectResult` back via channel.
+
+  3. CLI INTERFACE & FLAGS
+
+--------------------------------------------------------------------------------
+Usage:
+  orbit [OPTIONS]
+
+Options:
+  -s, --sort <MODE>        Primary gravity/ranking metric:
+                           `combined` (default), `mem`, `cpu`, `io`
+  -g, --group-children     Cluster child processes as orbiting moons around
+                           their parent process with connecting tethers
+  -l, --limit <N>          Max number of bodies rendered (default: 60, max: 150)
+  -f, --filter <REGEX>     Filter processes by name or command line regex
+  -u, --user <NAME>        Show only processes owned by a specific username
+      --mine               Shortcut to show only processes owned by current UID
+  -i, --interval <MS>      Telemetry polling interval in ms (default: 500, min: 100)
+      --fps <N>            Target render FPS (default: 60, range: 15..=60)
+      --cpu-alert <PCT>    CPU% threshold for runaway crimson glow (default: 80.0)
+      --mem-alert <PCT>    RAM% threshold for heavy-planet aura (default: 15.0)
+      --theme <THEME>      Color palette: `solar` (default), `cyber`, `nord`, `mono`
+      --demo               Run with deterministic synthetic processes (including
+                           a runaway `python3` worker and clustered browser tabs)
+                           for safe testing, screenshots, and GIF demos
+  -h, --help               Print help
+  -V, --version            Print version
+
+Example Invocations:
+  orbit
+  orbit --sort mem --group-children
+  orbit --sort cpu --cpu-alert 50 --mine
+  orbit --filter "python|node|ollama" --group-children
+  orbit --demo --sort mem --group-children
+
+1. VISUAL DESIGN & 2D GRAVITY PHYSICS ENGINE
+
+--------------------------------------------------------------------------------
+4.1 Coordinate System & Braille Canvas
+
+- World space: 2D Cartesian coordinates centered at (0.0, 0.0), base bounds
+    [-100.0, 100.0] on Y and aspect-corrected X based on terminal cell ratio
+    (approx 2:1 cell height-to-width) so circular orbits and planets render as
+    true circles, never squashed ellipses.
+- Render using Ratatui `Canvas` with `Marker::Braille` (each terminal cell
+    provides a 2x4 sub-pixel dot grid).
+- Draw 3 faint concentric orbital guide rings at radii 28, 56, and 84 plus a
+    subtle central gravity core marker at (0, 0).
+
+4.2 Data-to-Physics Mapping
+
+- Planet Radius (RAM -> Mass/Size):
+      radius = clamp(1.2 + 1.35 * log2(1.0 + rss_mb / 16.0), 1.5, 11.0)
+      Small daemons (~15 MB) render as crisp dots; 2-8 GB apps render as large
+      distinct planets with outlined/filled Braille discs.
+- Target Orbital Radius (Sort Metric -> Gravity Pull):
+      Rank active bodies by the selected `--sort` metric (normalized score 0..1).
+      Highest-impact processes are pulled into the inner ring (r ~ 18..42);
+      medium processes occupy the mid ring (r ~ 42..70); idle background
+      processes drift in the outer belt (r ~ 70..92).
+- Angular Velocity (CPU% -> Orbital Speed):
+      omega = 0.08 + 0.045 * sqrt(cpu_pct)   (radians per second)
+      Idle processes drift calmly; a 95%+ CPU runaway process whips noticeably
+      around the core and leaves a 4-point fading Braille wake behind it.
+- Heat / Color Mapping (Theme-aware, default `solar`):
+      CPU < 5%          : Dim cyan / slate
+      5% <= CPU < 35%   : Teal / soft green
+      35% <= CPU < 75%  : Amber / gold
+      CPU >= cpu_alert  : Bright crimson red + pulsing outer halo ring
+      RAM >= mem_alert  : Magenta/amber double-ring aura (if not already red)
+
+4.3 Force-Directed Anti-Overlap & Stability
+
+- Each frame (dt = 1 / fps):
+      1. Advance body's target orbital angle: theta += omega * dt.
+      2. Compute target position (tx, ty) on its target orbital ring (or around
+         its parent body's position if `--group-children` is active).
+      3. Apply smooth spring force toward (tx, ty):
+           fx += k_spring *(tx - x),  fy += k_spring* (ty - y)
+      4. Apply soft pairwise repulsion between any two bodies whose centers are
+         closer than (r_i + r_j + padding):
+           push apart proportionally to overlap distance.
+      5. Integrate velocity with damping (damping = 0.88) and clamp max speed so
+         transitions when processes spike or exit remain silky smooth.
+- Smooth Interpolation:
+      When a new telemetry snapshot arrives every 500 ms, lerp target radius,
+      CPU%, and RAM values over 300 ms so planets breathe smoothly instead of
+      jittering abruptly.
+
+4.4 Parent-Child Clustering (`--group-children`)
+
+- Build a PID -> PPID tree from each snapshot.
+- Any parent with >= 1 visible child acts as a local planetary center.
+- Children orbit the parent at radius `parent.radius + 5.0 + child.radius`,
+    connected by faint dotted Braille tethers.
+- Pressing `c` on a parent toggles collapse/expand of its moons; when
+    collapsed, show a small badge like `chrome (+14)`.
+
+4.5 Labels & Target Reticle
+
+- Always label:
+      (a) The currently selected body,
+      (b) Any body exceeding `--cpu-alert` or `--mem-alert`,
+      (c) Top 5 highest-ranked bodies (avoiding label overlap via simple
+          bounding-box collision check).
+- Draw a bright animated corner reticle `[ + ]` around the selected body so
+    it is unmistakable even while moving.
+
+4.6 ASCII Supernova Kill Animation
+
+- When a process is successfully killed, spawn 20 radial particles at the
+    body's (x, y) position with randomized angles and speeds (18..55 units/s).
+- Render particles using `*`, `+`, `.`, and Braille sparks transitioning from
+    bright white -> yellow -> orange -> red -> dim gray over 450 ms with drag.
+- Remove the body cleanly once the burst finishes.
+
+1. UI LAYOUT & WIREFRAME
+
+--------------------------------------------------------------------------------
++------------------------------------------------------------------------------+
+| ORBIT [solar] | CPU [|||||.....] 48% | RAM 11.4/16.0 GB | 60 bodies | 1 HOT  |
++---------------------------------------------------+--------------------------+
+|                         . . .                     | INSPECTOR [PID 48212]    |
+|                    .             .                | Name:   python3          |
+|                 .     [!] python3  .              | User:   tejas            |
+|               .        ** *(98%)  .            | State:  Running (14m 22s)|
+|              .       (   o   )        .           | CPU:    98.4%  [___/^^^] |
+|             .* **            .          | RAM:    3.21 GB (20.1%)  |
+|             .             +            .          | PPID:   48100 (zsh)      |
+|              .        o--o--o         .           |                          |
+|               .     chrome (+12)     .            | CMD:                     |
+|                 .                  .              | python3 train.py --bs 64 |
+|                    .             .                |                          |
+|                         . . .                     | OPEN PORTS (2):          |
+|                                                   |  TCP :8000 LISTEN        |
+|                                                   |  TCP :51422 -> :443 EST  |
+|                                                   |                          |
+|                                                   | OPEN FILES (8):          |
+|                                                   |  /Users/.../data.parquet |
+|                                                   |  /Users/.../train.log    |
++---------------------------------------------------+--------------------------+
+| TARGET: [48212] python3 | CPU 98.4% | RAM 3.21 GB | Arrows:aim Tab:hot i:info|
+| k:kill p:pause g:group s:sort /:filter ?:help q:quit                         |
++------------------------------------------------------------------------------+
+
+Layout Rules:
+
+- Top bar: 1 line high. Highlights runaway count in bold red if > 0.
+- Center canvas: 100% width by default; shrinks to ~62% width when Inspector
+    Drawer (`i`) is open (~38% width, min 34 cols, max 52 cols).
+- Bottom bar: 1-2 lines showing targeted body metrics + concise keybind strip.
+- Kill Modal: Centered 48x9 box over the canvas:
+      +----------------------------------------------+
+      |  Terminate Process                           |
+      |  PID 48212 (python3) - CPU 98.4%, RAM 3.2 GB |
+      |                                              |
+      |  [y] SIGTERM (graceful)   [K] SIGKILL (force)|
+      |  [n / Esc] Cancel                            |
+      +----------------------------------------------+
+    Extra red warning line if PID == 1, root-owned, or critical system daemon.
+- Small Terminal Guard: If terminal is smaller than 60x18, display a clean
+    centered message: "Resize terminal to at least 60x18 for orbit."
+
+1. INTERACTIVE CONTROLS & SMART NAVIGATION
+
+--------------------------------------------------------------------------------
+
+Keybind        Action
+--------------------------------------------------------------------------------
+
+Up/Down/       Directional cone targeting: lock onto the nearest body in that
+Left/Right     direction from the currently selected body. Algorithm: score
+or h/j/k/l     candidates with dot_product(dir, normalized_delta) > 0.35,
+(Note: use     picking min(distance / dot_product^1.5). Feels instant and
+arrows if `k`  natural even on a moving canvas.
+is kill, or    IMPORTANT: Reserve `k` for Kill! Use Arrow keys for directional
+map `x` or     targeting (and optional Shift+H/J/K/L or W/A/S/D if desired) so
+`k` cleanly)   there is ZERO conflict between navigation and `k` (kill).
+
+Tab            Jump directly to the next hottest body (sorted by active metric).
+Shift+Tab      Jump to previous hottest body.
+i / Enter      Toggle Inspector Drawer for the currently selected body.
+k              Open Kill Confirmation Modal for selected body (SIGTERM/SIGKILL).
+p / Space      Pause/resume physics motion (telemetry & inspection stay live).
+g              Toggle `--group-children` clustering live.
+s              Cycle sort mode: combined -> mem -> cpu -> io.
+c              Collapse/expand moons of selected parent process.
+/              Open inline filter bar (type regex/substring, Enter to apply,
+               Esc to clear).
+- / - / 0      Zoom in, zoom out, reset zoom to 1.0x.
+f              Toggle camera follow mode (centers viewport on selected body).
+j / Up-Down    When Inspector Drawer is focused (press `]` to focus drawer, `[`
+               to return to canvas): scroll open files & ports list.
+?              Toggle full Keybindings & Legend help modal.
+q / Ctrl+C     Quit immediately and restore terminal state.
+
+1. PLATFORM-SPECIFIC TELEMETRY & INSPECTOR IMPLEMENTATION
+
+--------------------------------------------------------------------------------
+7.1 Process Polling (`src/telemetry/poller.rs`)
+
+- Use `sysinfo::System::new_all()` and refresh only processes + memory + CPU
+    usage on each tick (do not refresh disks/networks unnecessarily).
+- Compute normalized CPU% cleanly (handle multi-core totals accurately:
+    display per-core % like htop, and normalize against core count for total
+    system CPU bar).
+- Maintain a rolling 30-sample ring buffer of CPU% and RAM per PID for the
+    Inspector sparklines.
+
+7.2 Open Ports & Open Files (`src/telemetry/inspector.rs`)
+
+- Runs asynchronously in the Inspector Worker thread with a 500 ms timeout.
+- macOS implementation:
+      Execute `lsof -nP -a -p <PID> -F pftn` (machine-readable field output).
+      Parse:
+        - `t` in {IPv4, IPv6} -> Open Network Ports section (protocol, local,
+          remote, state such as LISTEN / ESTABLISHED).
+        - `t` in {REG, DIR, FIFO, unix} -> Open Files section (deduplicated,
+          filtered to prioritize non-system/project paths first).
+- Linux implementation:
+      Prefer fast native reads of `/proc/<PID>/fd` and `/proc/net/tcp|tcp6|udp`
+      matching socket inodes; fallback to `lsof -nP -a -p <PID> -F pftn`.
+- Permission Handling:
+      If `lsof` or `/proc` returns permission denied (e.g., root/SIP-protected
+      processes on macOS), do NOT error or crash. Display a clean muted notice:
+      "Restricted process (run with sudo to inspect ports/files)."
+
+7.3 Process Termination (`src/actions/killer.rs`)
+
+- Never allow killing `orbit`'s own PID (`std::process::id()`) or PID <= 1.
+- Send `SIGTERM` (`libc::kill(pid, libc::SIGTERM)`) on `[y]` and `SIGKILL`
+    (`libc::kill(pid, libc::SIGKILL)`) on `[K]`.
+- Check return code:
+  - `0`      -> Trigger ASCII supernova burst + brief status toast:
+                    "Sent SIGTERM to PID 48212 (python3)".
+  - `EPERM`  -> Show red toast: "Permission denied (try sudo)".
+  - `ESRCH`  -> Show muted toast: "Process already exited".
+
+7.4 Demo Mode (`src/demo.rs`)
+
+- When `--demo` is passed, bypass `sysinfo` and `lsof` with a realistic,
+    deterministic synthetic process generator:
+  - `python3 train.py --epochs 50` (96% CPU, 3.2 GB RAM, runaway red body)
+  - `Google Chrome` parent + 12 renderer moons (4.1 GB combined RAM)
+  - `ollama serve` (5.4 GB RAM, 12% CPU, listening on `:11434`)
+  - `uvicorn api:app` (18% CPU, 340 MB RAM, listening on `:8000`)
+  - `Code Helper` + 6 child workers
+  - ~35 realistic background daemons (`zsh`, `tmux`, `Docker`, `postgres`)
+- Killing a demo process safely removes it from the simulation and triggers
+    the full supernova animation without touching any real OS process.
+
+1. DIRECTORY & MODULE ARCHITECTURE
+
+--------------------------------------------------------------------------------
+orbit/
+  Cargo.toml
+  Cargo.lock
+  README.md
+  LICENSE                         # MIT License
+  CHANGELOG.md
+  demo.tape                       # VHS script to auto-record README GIF
+  .github/
+    workflows/
+      ci.yml                      # fmt, clippy, test on macOS + Ubuntu
+      release.yml                 # Cross-compile binaries + GitHub Release
+  src/
+    main.rs                       # Entrypoint, terminal RAII guard, panic hook
+    cli.rs                        # Clap CLI args & validation
+    config.rs                     # Load optional ~/.config/orbit/config.toml
+    app.rs                        # AppState, event loop, keybind dispatch
+    demo.rs                       # Synthetic telemetry & inspector for --demo
+    telemetry/
+      mod.rs                      # ProcessSnapshot, SystemSnapshot structs
+      poller.rs                   # Background sysinfo polling thread
+      inspector.rs                # Async lsof / /proc port & file inspector
+    physics/
+      mod.rs
+      body.rs                     # PhysicsBody struct & visual mapping math
+      engine.rs                   # Gravity rings, repulsion, clustering, step()
+      particles.rs                # Supernova particle emitter & decay physics
+    ui/
+      mod.rs                      # Root layout composition
+      canvas.rs                   # Braille gravity field, rings, wakes, reticle
+      hud.rs                      # Top telemetry bar & bottom status/keybar
+      inspector_panel.rs          # Right slide-over drawer + sparklines
+      modal.rs                    # Kill confirmation & Help overlays
+      theme.rs                    # solar, cyber, nord, mono palettes
+    actions/
+      mod.rs
+      killer.rs                   # Safe POSIX SIGTERM/SIGKILL wrapper
+  tests/
+    physics_tests.rs              # Radius scaling, repulsion, clustering tests
+    navigation_tests.rs           # Directional cone targeting & Tab order tests
+    cli_tests.rs                  # Flag parsing & --demo smoke tests
+
+1. CORE DATA STRUCTURES (RUST CONTRACTS)
+
+--------------------------------------------------------------------------------
+struct ProcessSnapshot {
+    pid: u32,
+    ppid: Option<u32>,
+    name: String,
+    cmd: String,
+    user: String,
+    cpu_pct: f32,                 // 0.0 .. (100.0 * num_cores)
+    mem_bytes: u64,
+    mem_pct: f32,                 // 0.0 .. 100.0
+    io_bytes_per_sec: u64,
+    status: String,               // Running, Sleeping, Zombie, etc.
+    uptime_secs: u64,
+}
+
+struct SystemSnapshot {
+    total_cpu_pct: f32,
+    used_mem_bytes: u64,
+    total_mem_bytes: u64,
+    num_cores: usize,
+    processes: Vec<ProcessSnapshot>,
+}
+
+struct InspectData {
+    pid: u32,
+    ports: Vec<PortEntry>,        // proto, local_addr, remote_addr, state
+    files: Vec<String>,           // open file paths
+    permission_denied: bool,
+    error: Option<String>,
+}
+
+struct PhysicsBody {
+    pid: u32,
+    ppid: Option<u32>,
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    theta: f64,                   // orbital angle in radians
+    target_orbit_r: f64,
+    radius: f64,                  // rendered planet radius
+    target_radius: f64,
+    wake: VecDeque<(f64, f64)>,   // last 5 positions for CPU motion trail
+    cpu_history: VecDeque<u64>,   // last 30 samples for Inspector sparkline
+    mem_history: VecDeque<u64>,
+    collapsed: bool,
+    snapshot: ProcessSnapshot,
+}
+
+struct Particle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    life: f32,                    // 1.0 -> 0.0
+    glyph: char,                  // '*', '+', '.', 'o'
+}
+
+ 1. SAFETY, POLISH & EDGE-CASE CHECKLIST
+
+--------------------------------------------------------------------------------
+  [x] Terminal Panic Hook: Install a custom `std::panic::set_hook` BEFORE
+      entering raw mode that disables raw mode and leaves alternate screen so a
+      panic never leaves the user's terminal broken.
+  [x] Zero Blocking on UI Thread: `sysinfo` polling and `lsof` inspection MUST
+      run off the main thread.
+  [x] Aspect-Ratio Correction: Measure terminal area width/height in cells and
+      scale canvas X bounds by `(cols / rows) * 0.5` so orbits stay circular on
+      both wide monitors and narrow split panes.
+  [x] Deterministic Sorting Ties: Break ties by PID so bodies never flicker
+      between orbital rings when two idle processes both report 0.0% CPU.
+  [x] Stable Selection Across Ticks: Track selection by `selected_pid: Option<u32>`.
+      If that PID exits, gracefully clear selection or fall back to the next
+      nearest body without panicking.
+  [x] Graceful EPERM Handling: Never crash on macOS SIP or root processes.
+  [x] Low Self-Overhead: Target <3% CPU at 60 FPS on Apple Silicon M2 with 60
+      active bodies; offer `--fps 30` flag for ultra-low battery mode.
+
+ 1. PHASED IMPLEMENTATION PLAN FOR ANTIGRAVITY
+
+--------------------------------------------------------------------------------
+Execute these phases sequentially. Verify each phase passes before moving on.
+
+PHASE 1: Project Skeleton, CLI, and Telemetry Poller
+
+- Initialize Cargo project (`orbit-top`, binary `orbit`) with all crates.
+- Implement `cli.rs`, `config.rs`, `telemetry/mod.rs`, `telemetry/poller.rs`,
+    and `demo.rs`.
+- Implement terminal RAII guard + panic hook in `main.rs`.
+- Verify: `cargo test`, `cargo run -- --help`, and confirm background poller
+    delivers `SystemSnapshot` cleanly.
+
+PHASE 2: 2D Gravity Physics Engine & Braille Canvas
+
+- Implement `physics/body.rs` and `physics/engine.rs` (radius scaling, orbital
+    rings, CPU angular velocity, pairwise repulsion, damping, `--group-children`
+    satellite clustering, and aspect-ratio correction).
+- Implement `ui/theme.rs` and `ui/canvas.rs` using Ratatui `Canvas` with
+    `Marker::Braille` (guide rings, planets, tethers, CPU wakes, pulsing runaway
+    halo, smart non-overlapping labels, target reticle).
+- Verify: `cargo run -- --demo --sort mem --group-children` renders a silky
+    60 FPS gravity field with clear visual hierarchy.
+
+PHASE 3: HUD, Smart Navigation & Interactive Controls
+
+- Implement `ui/hud.rs` (top telemetry bar, bottom target & keybind bar).
+- Implement directional cone targeting (Arrow keys), `Tab` hottest-jump,
+    `p` pause, `g` group toggle, `s` sort cycle, `/` live regex filter,
+    `+`/`-`/`0` zoom, `f` camera follow, and `?` help modal.
+- Write unit tests in `tests/physics_tests.rs` and `tests/navigation_tests.rs`.
+- Verify: `cargo test` passes 100%.
+
+PHASE 4: Async Inspector Drawer & Kill Flow + Supernova
+
+- Implement `telemetry/inspector.rs` (macOS `lsof -nP -a -p <PID> -F pftn`
+    with 500 ms timeout + Linux `/proc` support + demo mock inspector).
+- Implement `ui/inspector_panel.rs` (ports, open files, command line, CPU/RAM
+    sparklines, scrollable lists, EPERM fallback notice).
+- Implement `actions/killer.rs`, `ui/modal.rs` (SIGTERM/SIGKILL confirmation
+  - PID 1 / self-PID protection), and `physics/particles.rs` (450 ms ASCII
+    supernova burst).
+- Verify: In `--demo` mode, inspect `python3`, kill it with `k` -> `y`, and
+    verify supernova animation plays smoothly and body vanishes.
+
+PHASE 5: Polish, Performance Audit & Config Support
+
+- Support `~/.config/orbit/config.toml` for default theme, alert thresholds,
+    sort mode, and fps.
+- Test tiny terminal resize (<60x18), rapid resizing, and zero-match filters.
+- Run `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`.
+- Profile self-CPU usage in release mode (`cargo build --release`).
+
+PHASE 6: Shipping & Distribution Setup
+
+- Write a compelling `README.md` with feature overview, keybinds table,
+    Homebrew / Cargo / binary install instructions, and config reference.
+- Create `demo.tape` for Charmbracelet `vhs` to record a crisp 10-second
+    README GIF using `orbit --demo --sort mem --group-children`.
+- Add `.github/workflows/ci.yml` (test, fmt, clippy on macOS + Ubuntu).
+- Add `.github/workflows/release.yml` to build tagged release tarballs for:
+  - `aarch64-apple-darwin` (Apple Silicon)
+  - `x86_64-apple-darwin` (Intel Mac)
+  - `x86_64-unknown-linux-gnu`
+  - `aarch64-unknown-linux-gnu`
+    and generate SHA256 checksums + a Homebrew Formula (`Formula/orbit.rb`).
+- Final Verification:
+      cargo fmt --check
+      cargo clippy --all-targets -- -D warnings
+      cargo test
+      cargo build --release
+      ./target/release/orbit --demo --sort mem --group-children
+================================================================================
